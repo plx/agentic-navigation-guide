@@ -1186,9 +1186,16 @@ mod reduction_glue_tests {
 
     fn fixture() -> (TempDir, PathBuf) {
         let temp = TempDir::new().expect("temporary fixture");
-        let root = fs::canonicalize(temp.path())
-            .expect("canonical fixture")
-            .join("root");
+        // Unix canonicalization removes symlinked temp ancestors such as
+        // macOS's /var -> /private/var. Windows canonical paths use the
+        // verbatim \\?\ namespace, which guide input rejects by design, so
+        // Windows keeps the ordinary temp spelling.
+        let base = if cfg!(windows) {
+            temp.path().to_path_buf()
+        } else {
+            fs::canonicalize(temp.path()).expect("canonical fixture")
+        };
+        let root = base.join("root");
         fs::create_dir_all(root.join("sub")).expect("real subdirectory");
         fs::write(root.join("guide.md"), "in-anchor guide").expect("in-anchor guide");
         fs::write(root.join("file.txt"), "").expect("ordinary file");
@@ -1305,11 +1312,11 @@ mod reduction_glue_tests {
         let (_temp, root) = fixture();
         assert_eq!(
             canonicalize_anchor_preserving_parent_order(&root.join("sub/./..")).unwrap(),
-            root
+            fs::canonicalize(&root).expect("canonical root")
         );
         assert_eq!(
             canonicalize_anchor_preserving_parent_order(&root.join("sub")).unwrap(),
-            root.join("sub")
+            fs::canonicalize(root.join("sub")).expect("canonical subdirectory")
         );
         let error = canonicalize_anchor_preserving_parent_order(&root.join("file.txt/.."))
             .expect_err("a file before '..' is not a directory");
