@@ -8,6 +8,11 @@ This repository operates under a time-bounded single-maintainer exception.
 The maintainer approved that decision on 2026-07-27 in
 [issue #71](https://github.com/plx/agentic-navigation-guide/issues/71#issuecomment-5090158814)
 after declining to create or transfer the project to a GitHub organization.
+The original exception expired on 2026-10-31. On 2026-12-10 the maintainer
+made a new explicit decision renewing it, unchanged in scope, through
+2027-06-10, as recorded in the
+[renewal audit](../audits/2026-12-10-issue-71-exception-renewal.md). No
+missing control was added or verified by that renewal.
 
 `plx` is the sole personal-repository owner, sole repository administrator,
 sole named crates.io owner, and sole release authority. There is no backup
@@ -20,11 +25,11 @@ It contains status and dates only. It is not a credential store.
 
 ## Exception and expiry
 
-The exception expires on **2026-10-31**. During the exception, remediation and
+The exception expires on **2027-06-10**. During the exception, remediation and
 an eventual v0.2 release may proceed only through every other applicable
 production-readiness, independent-audit, and publication gate.
 
-Publication after 2026-10-31 is blocked unless one of these occurs first:
+Publication after 2027-06-10 is blocked unless one of these occurs first:
 
 1. a real backup owner and independent recovery path are verified and tested;
    or
