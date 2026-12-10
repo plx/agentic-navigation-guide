@@ -273,7 +273,6 @@ migration details.
   that a comment needs a character that is not Unicode whitespace, because a
   comment such as a lone U+3000 looks like no comment yet would waive the
   placeholder's unlisted-child requirement.
-
 - **2026-07-26 — The package is CLI-only.** The Rust library and in-process
   facade were removed so v0.2 has one supported product and process contract.
 - **2026-07-26 — `NavigationGuide::get_full_path` has no replacement.** Its
