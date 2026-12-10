@@ -3,6 +3,7 @@
 use super::output;
 use crate::dumper::Dumper;
 use crate::errors::Result;
+use crate::guide_input::render_path;
 use crate::types::{Config, LogLevel};
 use clap::Args;
 use std::path::PathBuf;
@@ -67,7 +68,10 @@ impl InitArgs {
         exclude_patterns.extend(exclude);
 
         output::generate_to_file(&root_path, &output_path, || {
-            log::info!("Initializing navigation guide for: {}", root_path.display());
+            log::info!(
+                "Initializing navigation guide for: {}",
+                render_path(&root_path)
+            );
 
             let dumper = Dumper::new(&root_path)
                 .with_max_depth(depth)
@@ -87,14 +91,14 @@ Note: This guide was automatically generated and may need manual adjustments.
 "#
             );
 
-            log::info!("Writing navigation guide to: {}", output_path.display());
+            log::info!("Writing navigation guide to: {}", render_path(&output_path));
             Ok(full_output.into_bytes())
         })?;
 
         if config.log_level != LogLevel::Quiet {
             output::stdout_line(&format!(
                 "Navigation guide created at: {}",
-                output_path.display()
+                render_path(&output_path)
             ))?;
         }
         Ok(())

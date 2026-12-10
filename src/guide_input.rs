@@ -3,6 +3,11 @@
 //! This binary-private module is the single implementation shared by every
 //! CLI and internal guide-reading route. It is not a downstream Rust API.
 
+#[cfg(unix)]
+use crate::path_codec::render_raw_bytes;
+#[cfg(windows)]
+use crate::path_codec::render_wide_units;
+use crate::path_codec::{contains_control, render_utf8_component};
 use crate::proven::anchor::{
     anchor_resolution_plan, beneath_plan, classify_tail, parent_reduction_outcome,
     parent_reduction_plan, AnchorResolution, AnchorStep, BeneathPlan, BeneathStep, ComponentKind,
@@ -71,7 +76,7 @@ impl fmt::Display for GuideInputError {
             Self::InvalidName { name, reason } => write!(
                 formatter,
                 "invalid implicit guide name {}: {reason}",
-                bounded_debug(name)
+                render_bounded_text(name, true)
             ),
             Self::InvalidPath { path, reason } => write!(
                 formatter,
@@ -436,16 +441,59 @@ fn implicit_escape(logical_path: &Path) -> GuideInputError {
     }
 }
 
+/// Render a path for a diagnostic, as the contract's diagnostic rules
+/// require: as written when it is UTF-8 without a control character (C0,
+/// DEL, or C1), and otherwise in the reversible, double-quoted form of the
+/// verified `path_codec` renderers, which escape every control and every
+/// non-UTF-8 byte or ill-formed UTF-16 code unit. The whole path selects the
+/// form. At most `MAX_DIAGNOSTIC_CHARS` scalars, bytes, or code units are
+/// shown; a cut path ends with `…`, after the reversible form's closing quote.
 pub(crate) fn render_path(path: &Path) -> String {
-    match path.to_str() {
-        Some(text)
-            if text
-                .chars()
-                .all(|character| !character.is_control() && character != '\u{7f}') =>
-        {
-            bounded_text(text)
-        }
-        _ => bounded_debug(path),
+    let value = path.as_os_str();
+    if let Some(text) = value.to_str() {
+        return render_bounded_text(text, contains_control(text));
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+
+        let bytes = value.as_bytes();
+        let shown = bytes.len().min(MAX_DIAGNOSTIC_CHARS);
+        mark_cut(render_raw_bytes(&bytes[..shown]), shown < bytes.len())
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+
+        let units: Vec<u16> = value.encode_wide().take(MAX_DIAGNOSTIC_CHARS + 1).collect();
+        let shown = units.len().min(MAX_DIAGNOSTIC_CHARS);
+        mark_cut(render_wide_units(&units[..shown]), shown < units.len())
+    }
+}
+
+/// Show at most `MAX_DIAGNOSTIC_CHARS` scalars of `text`: as written, or in
+/// the reversible double-quoted form when `reversible` is set.
+fn render_bounded_text(text: &str, reversible: bool) -> String {
+    let shown_end = text
+        .char_indices()
+        .nth(MAX_DIAGNOSTIC_CHARS)
+        .map_or(text.len(), |(index, _)| index);
+    let shown = &text[..shown_end];
+    let rendered = if reversible {
+        render_utf8_component(shown)
+    } else {
+        shown.to_owned()
+    };
+    mark_cut(rendered, shown_end < text.len())
+}
+
+fn mark_cut(rendered: String, cut: bool) -> String {
+    if cut {
+        format!("{rendered}…")
+    } else {
+        rendered
     }
 }
 
@@ -719,21 +767,6 @@ fn lexical_absolute(
     }
 
     Ok(current_dir.join(path))
-}
-
-fn bounded_debug(value: &(impl fmt::Debug + ?Sized)) -> String {
-    let rendered = format!("{value:?}");
-    bounded_text(&rendered)
-}
-
-fn bounded_text(rendered: &str) -> String {
-    let mut characters = rendered.chars();
-    let bounded: String = characters.by_ref().take(MAX_DIAGNOSTIC_CHARS).collect();
-    if characters.next().is_some() {
-        format!("{bounded}…")
-    } else {
-        bounded
-    }
 }
 
 #[cfg(unix)]
@@ -1318,6 +1351,109 @@ mod reduction_glue_tests {
                 .to_string()
                 .contains("an anchor component before '..' is not a directory"),
             "{error}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod diagnostic_rendering_tests {
+    use super::{render_path, GuideInputError, MAX_DIAGNOSTIC_CHARS};
+    use std::path::Path;
+
+    #[test]
+    fn control_free_paths_render_as_written() {
+        assert_eq!(
+            render_path(Path::new("module space Ω/GUIDE.md")),
+            "module space Ω/GUIDE.md"
+        );
+    }
+
+    #[test]
+    fn control_bearing_paths_use_the_reversible_form() {
+        assert_eq!(
+            render_path(Path::new("r\u{1b}[31mX\u{7f}\u{9b}\n\"\\/GUIDE.md")),
+            "\"r\\u{001B}[31mX\\u{007F}\\u{009B}\\n\\\"\\\\/GUIDE.md\""
+        );
+    }
+
+    #[test]
+    fn cut_paths_mark_the_cut_after_the_closing_quote() {
+        let clean = "a".repeat(MAX_DIAGNOSTIC_CHARS + 5);
+        assert_eq!(
+            render_path(Path::new(&clean)),
+            format!("{}…", "a".repeat(MAX_DIAGNOSTIC_CHARS))
+        );
+
+        let control = format!("\u{1b}{}", "b".repeat(MAX_DIAGNOSTIC_CHARS + 5));
+        assert_eq!(
+            render_path(Path::new(&control)),
+            format!("\"\\u{{001B}}{}\"…", "b".repeat(MAX_DIAGNOSTIC_CHARS - 1))
+        );
+
+        // The whole path selects the form, so a control beyond the cut still
+        // yields the delimited reversible form of the shown prefix.
+        let late_control = format!("{}\u{1b}", "c".repeat(MAX_DIAGNOSTIC_CHARS));
+        assert_eq!(
+            render_path(Path::new(&late_control)),
+            format!("\"{}\"…", "c".repeat(MAX_DIAGNOSTIC_CHARS))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_paths_render_every_byte() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        assert_eq!(
+            render_path(Path::new(OsStr::from_bytes(b"r\xFF/G"))),
+            "\"\\x72\\xFF\\x2F\\x47\""
+        );
+
+        let long = [b"\xFF".as_slice(), &[b'd'; MAX_DIAGNOSTIC_CHARS]].concat();
+        let rendered = render_path(Path::new(OsStr::from_bytes(&long)));
+        assert!(
+            rendered.starts_with("\"\\xFF\\x64")
+                && rendered.ends_with("\\x64\"…")
+                && rendered.matches("\\x").count() == MAX_DIAGNOSTIC_CHARS,
+            "{rendered}"
+        );
+        assert!(!rendered.contains('\u{FFFD}'), "{rendered}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ill_formed_windows_paths_render_every_code_unit() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+
+        let path = std::path::PathBuf::from(OsString::from_wide(&[0x0072, 0xD800]));
+        assert_eq!(render_path(&path), "\"\\u{0072}\\u{D800}\"");
+    }
+
+    #[test]
+    fn rejected_implicit_names_use_the_reversible_form() {
+        let invalid = |name: &str| {
+            GuideInputError::InvalidName {
+                name: name.to_string(),
+                reason: "test reason",
+            }
+            .to_string()
+        };
+        assert_eq!(
+            invalid("GUIDE\u{1b}\u{9b}.md"),
+            "invalid implicit guide name \"GUIDE\\u{001B}\\u{009B}.md\": test reason"
+        );
+        assert_eq!(
+            invalid("sub\\GUIDE.md"),
+            "invalid implicit guide name \"sub\\\\GUIDE.md\": test reason"
+        );
+        assert_eq!(
+            invalid(&"n".repeat(MAX_DIAGNOSTIC_CHARS + 1)),
+            format!(
+                "invalid implicit guide name \"{}\"…: test reason",
+                "n".repeat(MAX_DIAGNOSTIC_CHARS)
+            )
         );
     }
 }
