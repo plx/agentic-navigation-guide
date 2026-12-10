@@ -209,8 +209,13 @@ distinct ignored outcome, not verified success.
 entries, and unrepresentable names before delivering guide bytes. `check`,
 single-guide `verify`, and recursive `verify` share fail-closed guide opening
 and bounded diagnostics: guide text is quoted only up to the offending token,
-at most 256 characters and never a comment, and every control character,
-C1 controls included, is escaped.
+at most 256 characters and never a comment, and every control character
+(C1 controls included) and every invisible character, such as zero-width
+characters, bidirectional controls, and Unicode tag characters, is escaped.
+Names containing a bidirectional control (U+061C, U+200E, U+200F, U+202A
+through U+202E, or U+2066 through U+2069) are rejected like control-bearing
+names, because they make a line display in a different order than it is
+stored.
 
 `init --output` and `dump --output` exclusively create a new destination but
 do not provide atomic content publication: a concurrent reader may observe an

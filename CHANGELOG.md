@@ -200,10 +200,16 @@ complete and the final candidate is revalidated.
   ordinary path and duplicate check.
 - UTF-8 names, including non-ASCII punctuation and symbols, are supported
   without the old character allowlist. NUL, CR, LF, HTAB, other C0 controls,
-  DEL, and non-UTF-8 filesystem names are rejected. Diagnostics render
-  rejected names reversibly instead of using lossy conversion, and escape C1
-  controls (U+0080–U+009F) as well as C0 controls and DEL, because terminals
-  may act on them; C1 controls remain valid in names.
+  DEL, bidirectional controls (Unicode `Bidi_Control`), and non-UTF-8
+  filesystem names are rejected, in guide entries and by `dump`, `init`, and
+  `verify`, because bidirectional controls make text display in a different
+  order than it is stored. Diagnostics render rejected names reversibly
+  instead of using lossy conversion, and escape C1 controls (U+0080–U+009F)
+  as well as C0 controls and DEL, because terminals may act on them, and
+  every invisible scalar (default-ignorable code points such as zero-width
+  characters and tag characters, plus U+2028 and U+2029), because a reader
+  cannot see them. C1 controls and the other invisible scalars remain valid
+  in names.
 - `dump` and `init` emit one canonical spelling for every supported name,
   preserve hierarchy, and sort siblings by ascending UTF-8 bytes. Generated
   active output is nonempty and must round-trip through `check`.

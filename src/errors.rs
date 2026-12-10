@@ -1,5 +1,6 @@
 //! Error types for the agentic navigation guide
 
+use crate::path_codec::render_os_component;
 use std::path::PathBuf;
 use thiserror::Error;
 
@@ -34,7 +35,10 @@ pub(crate) enum AppError {
     WalkDir(#[from] walkdir::Error),
 
     /// Unsupported non-UTF-8 filesystem path/name
-    #[error("non-UTF-8 filesystem names are not supported: {path}")]
+    #[error(
+        "non-UTF-8 filesystem names are not supported: {}",
+        render_os_component(.path.as_os_str())
+    )]
     NonUtf8Path { path: PathBuf },
 
     /// Other errors
@@ -262,5 +266,41 @@ impl ErrorFormatter {
         } else {
             error_msg
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AppError;
+
+    #[cfg(unix)]
+    #[test]
+    fn non_utf8_generation_paths_render_every_byte() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let error = AppError::NonUtf8Path {
+            path: OsStr::from_bytes(b"root/bad\xFF").into(),
+        };
+        assert_eq!(
+            error.to_string(),
+            "non-UTF-8 filesystem names are not supported: \
+             \"\\x72\\x6F\\x6F\\x74\\x2F\\x62\\x61\\x64\\xFF\""
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn ill_formed_generation_paths_render_every_code_unit() {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::OsStringExt;
+
+        let error = AppError::NonUtf8Path {
+            path: OsString::from_wide(&[0x0062, 0xD800]).into(),
+        };
+        assert_eq!(
+            error.to_string(),
+            "non-UTF-8 filesystem names are not supported: \"\\u{0062}\\u{D800}\""
+        );
     }
 }

@@ -3,7 +3,7 @@
 use crate::entry_type::{classify_metadata, EntryClassification, SupportedEntryKind};
 use crate::errors::{AppError, Result, SemanticError};
 use crate::guide_input::render_path;
-use crate::path_codec::{control_safe_text, render_os_component, render_utf8_component};
+use crate::path_codec::{display_safe_text, render_os_component, render_utf8_component};
 use crate::proven::generation::{host_name_verdict, HostNameVerdict};
 use crate::proven::placeholder::{
     first_component, placeholder_satisfied, resolution_step, ResolutionStep,
@@ -314,7 +314,7 @@ impl<'a, C: VerificationControl> VerificationRun<'a, C> {
                         line: item.line_number,
                         expected: "directory".to_string(),
                         found: Self::classification_name(classification),
-                        path: control_safe_text(&components[..=index].join("/")),
+                        path: display_safe_text(&components[..=index].join("/")),
                     }
                     .into());
                 }
@@ -351,7 +351,7 @@ impl<'a, C: VerificationControl> VerificationRun<'a, C> {
                 Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
                     return Err(SemanticError::PermissionDenied {
                         line: item.line_number,
-                        path: control_safe_text(item.path()),
+                        path: display_safe_text(item.path()),
                     }
                     .into());
                 }
@@ -362,7 +362,7 @@ impl<'a, C: VerificationControl> VerificationRun<'a, C> {
         Err(SemanticError::ItemNotFound {
             line: item.line_number,
             item_type: self.verifier.get_item_type_string(item),
-            path: control_safe_text(item.path()),
+            path: display_safe_text(item.path()),
             full_path: render_path(full_path),
         }
         .into())
@@ -385,7 +385,7 @@ impl<'a, C: VerificationControl> VerificationRun<'a, C> {
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
                 return Err(SemanticError::PermissionDenied {
                     line: item.line_number,
-                    path: control_safe_text(item.path()),
+                    path: display_safe_text(item.path()),
                 }
                 .into());
             }
@@ -409,7 +409,7 @@ impl<'a, C: VerificationControl> VerificationRun<'a, C> {
     fn path_escape_error(item: &NavigationGuideLine) -> AppError {
         SemanticError::PathEscapesRoot {
             line: item.line_number,
-            path: control_safe_text(item.path()),
+            path: display_safe_text(item.path()),
             // Keep diagnostics structurally useful inside the binary, but
             // never store resolved alias targets in an emitted error.
             root: PathBuf::from("<redacted>"),
@@ -443,7 +443,7 @@ impl<'a, C: VerificationControl> VerificationRun<'a, C> {
             }
             .to_string(),
             found: Self::classification_name(classification),
-            path: control_safe_text(item.path()),
+            path: display_safe_text(item.path()),
         }
         .into())
     }
@@ -581,7 +581,7 @@ impl<'a, C: VerificationControl> VerificationRun<'a, C> {
                 Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
                     return Err(SemanticError::PermissionDenied {
                         line,
-                        path: control_safe_text(utf8_name),
+                        path: display_safe_text(utf8_name),
                     }
                     .into());
                 }
@@ -618,7 +618,7 @@ impl<'a, C: VerificationControl> VerificationRun<'a, C> {
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
                 Err(SemanticError::PermissionDenied {
                     line,
-                    path: control_safe_text(logical_path),
+                    path: display_safe_text(logical_path),
                 }
                 .into())
             }
@@ -2009,5 +2009,82 @@ mod tests {
             }
             other => panic!("unexpected containment error: {other:?}"),
         }
+    }
+
+    /// Verify `body` against `root` and return the rendered failure after
+    /// requiring it to be free of C0 controls, DEL, and U+FFFD.
+    #[cfg(unix)]
+    fn control_safe_root_diagnostic(root: &Path, body: &str) -> String {
+        let guide = crate::parser::Parser::new()
+            .parse(&format!(
+                "<agentic-navigation-guide>\n{body}</agentic-navigation-guide>"
+            ))
+            .expect("root-derived diagnostic guide must parse");
+        let diagnostic = Verifier::new(root)
+            .verify(&guide)
+            .expect_err("root-derived diagnostic guide must fail verification")
+            .to_string();
+        assert!(
+            !diagnostic
+                .chars()
+                .any(|ch| ch.is_control() || ch == '\u{fffd}'),
+            "diagnostic carried a raw control or lossy replacement: {diagnostic:?}"
+        );
+        diagnostic
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn root_derived_paths_render_terminal_escapes_reversibly() {
+        let temp_dir = TempDir::new().unwrap();
+        let root = temp_dir.path().join("r\u{1b}[31mX");
+        std::fs::create_dir(&root).expect("Unix hosts accept an ESC-bearing name");
+        std::fs::write(root.join("listed.txt"), "").unwrap();
+
+        let missing = control_safe_root_diagnostic(&root, "- missing.txt\n");
+        assert!(
+            missing.contains("file 'missing.txt' not found at \"")
+                && missing.ends_with("r\\u{001B}[31mX/missing.txt\""),
+            "{missing:?}"
+        );
+
+        let placeholder = control_safe_root_diagnostic(&root, "- listed.txt\n- ...\n");
+        assert!(
+            placeholder.contains("must refer to at least one unlisted item in '\"")
+                && placeholder.ends_with("r\\u{001B}[31mX/\"'"),
+            "{placeholder:?}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn root_derived_paths_preserve_non_utf8_bytes() {
+        let temp_dir = TempDir::new().unwrap();
+        let root = temp_dir.path().join(std::ffi::OsStr::from_bytes(b"r\xFF"));
+        if let Err(error) = std::fs::create_dir(&root) {
+            if cfg!(target_os = "linux") {
+                panic!("Linux must accept a non-UTF-8 directory name: {error}");
+            }
+            eprintln!(
+                "non_utf8_verifier_root unavailable_on={} expected=host-rejects-non-utf8-names ({error})",
+                std::env::consts::OS
+            );
+            return;
+        }
+        std::fs::write(root.join("listed.txt"), "").unwrap();
+
+        let missing = control_safe_root_diagnostic(&root, "- missing.txt\n");
+        assert!(
+            missing.ends_with(
+                "\\x72\\xFF\\x2F\\x6D\\x69\\x73\\x73\\x69\\x6E\\x67\\x2E\\x74\\x78\\x74\""
+            ),
+            "{missing:?}"
+        );
+
+        let placeholder = control_safe_root_diagnostic(&root, "- listed.txt\n- ...\n");
+        assert!(
+            placeholder.ends_with("\\x72\\xFF\\x2F\"'"),
+            "{placeholder:?}"
+        );
     }
 }
