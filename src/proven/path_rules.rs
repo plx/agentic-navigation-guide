@@ -992,7 +992,11 @@ mod tests {
             if component == "." || component == ".." {
                 return PathVerdict::SpecialDirectory;
             }
-            if component.chars().any(|ch| ch <= '\u{1f}' || ch == '\u{7f}') {
+            if component.chars().any(|ch| {
+                ch <= '\u{1f}'
+                    || ch == '\u{7f}'
+                    || matches!(ch, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            }) {
                 return PathVerdict::InvalidFormat;
             }
             let bytes = component.as_bytes();
@@ -1064,7 +1068,9 @@ mod tests {
 
     #[test]
     fn verdict_matches_reference_on_every_short_path() {
-        let alphabet = ['a', 'C', '.', '/', '\\', ':', '\u{0}', '\u{7f}', 'é', ' '];
+        let alphabet = [
+            'a', 'C', '.', '/', '\\', ':', '\u{0}', '\u{7f}', 'é', ' ', '\u{202e}', '\u{200b}',
+        ];
         let mut paths = vec![String::new()];
         let mut frontier = vec![String::new()];
         for _ in 0..5 {

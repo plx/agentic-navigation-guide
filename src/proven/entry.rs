@@ -2346,12 +2346,14 @@ pub(crate) proof fn theorem_quoted_tail_excerpt_ignores_later_text(
 
 /// The entry-text functions of the parser before this kernel, kept verbatim
 /// (as free functions) as the differential-testing oracle for
-/// [`parse_entry`] and its parser glue, except for two deliberate changes
-/// made on 2026-11-25 with the kernel, each written independently of it:
-/// line padding removes only unescaped trailing spaces (by backslash parity
-/// rather than the kernel's forward token scan), and raw-text diagnostics
-/// render a bounded excerpt (a malformed quoted path through its first
-/// offending scalar, or the choice expression, cut to 256 scalars).
+/// [`parse_entry`] and its parser glue, except for deliberate changes, each
+/// written independently of the kernel. Two were made on 2026-11-25: line
+/// padding removes only unescaped trailing spaces (by backslash parity rather
+/// than the kernel's forward token scan), and raw-text diagnostics render a
+/// bounded excerpt (a malformed quoted path through its first offending
+/// scalar, or the choice expression, cut to 256 scalars). On 2026-12-10 a
+/// decoded component also became invalid when it contains a bidirectional
+/// control (Unicode `Bidi_Control`).
 #[cfg(test)]
 pub(crate) mod legacy_oracle {
     #![allow(clippy::all)]
@@ -2896,7 +2898,11 @@ pub(crate) mod legacy_oracle {
     fn invalid_decoded_component(component: &str) -> bool {
         component.is_empty()
             || matches!(component, "." | ".." | "...")
-            || component.chars().any(|ch| ch <= '\u{1f}' || ch == '\u{7f}')
+            || component.chars().any(|ch| {
+                ch <= '\u{1f}'
+                    || ch == '\u{7f}'
+                    || matches!(ch, '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+            })
     }
 
     fn validate_bare_expansion(path: &str, line_number: usize, at_root: bool) -> Result<()> {
