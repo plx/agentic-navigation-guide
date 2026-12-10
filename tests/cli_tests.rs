@@ -5870,3 +5870,158 @@ fn generation_preserves_non_utf8_path_bytes_without_replacement() {
         format!("{}\"", upper_hex_escaped(&bytes))
     });
 }
+
+/// Invisible scalars used by the bidirectional-control and invisible-scalar
+/// regressions. None may reach any output stream raw.
+const INVISIBLE_SAMPLES: [char; 7] = [
+    '\u{202e}',
+    '\u{2066}',
+    '\u{61c}',
+    '\u{200b}',
+    '\u{2028}',
+    '\u{feff}',
+    '\u{e0041}',
+];
+
+/// Require stdout and stderr together to be UTF-8 without a raw control
+/// (other than line feed) or a raw invisible sample, and return them.
+fn invisible_safe_output(context: &str, output: &Output) -> String {
+    let mut bytes = output.stdout.clone();
+    bytes.extend_from_slice(&output.stderr);
+    let lossy = String::from_utf8_lossy(&bytes).into_owned();
+    let text = String::from_utf8(bytes)
+        .unwrap_or_else(|_| panic!("{context}: output was not UTF-8:\n{lossy:?}"));
+    assert!(
+        !text
+            .chars()
+            .any(|ch| (ch.is_control() && ch != '\n' && ch != '\r')
+                || INVISIBLE_SAMPLES.contains(&ch)),
+        "{context}: output carried a raw control or invisible scalar:\n{text:?}"
+    );
+    text
+}
+
+#[test]
+fn check_rejects_bidirectional_controls_in_guide_paths() {
+    let temp = TempDir::new().expect("temporary bidirectional-control guide fixture");
+    for (index, (entry, rendered)) in [
+        ("safe\u{202e}txt.exe", "safe\\u{202E}txt.exe"),
+        ("src/a\u{2066}b\u{2069}.rs", "a\\u{2066}b\\u{2069}.rs"),
+        ("\"quoted \u{61c}name\"", "quoted \\u{061C}name"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let guide = temp.path().join(format!("GUIDE-{index}.md"));
+        fs::write(
+            &guide,
+            format!("<agentic-navigation-guide>\n- {entry}\n</agentic-navigation-guide>\n"),
+        )
+        .expect("write bidirectional-control guide");
+        let output = isolated_command()
+            .arg("check")
+            .arg("--guide")
+            .arg(&guide)
+            .output()
+            .expect("run check");
+        let context = format!("check of {entry:?}");
+        let text = invisible_safe_output(&context, &output);
+        assert_eq!(output.status.code(), Some(1), "{context} passed:\n{text}");
+        assert!(
+            text.contains("line 2: invalid path format") && text.contains(rendered),
+            "{context} did not name the escaped path {rendered:?}:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn generation_and_verification_reject_bidirectional_control_names() {
+    let temp = TempDir::new().expect("temporary bidirectional-control name fixture");
+    let root = temp.path().join("root");
+    fs::create_dir(&root).expect("create root");
+    fs::write(root.join("listed.txt"), "").expect("write listed file");
+    fs::write(root.join("invoice\u{202e}fdp.exe"), "").expect("write bidi-named file");
+    fs::write(
+        root.join("GUIDE.md"),
+        "<agentic-navigation-guide>\n- listed.txt\n- ...\n</agentic-navigation-guide>\n",
+    )
+    .expect("write guide");
+    let rendered = "\"invoice\\u{202E}fdp.exe\"";
+
+    let dump = isolated_command()
+        .arg("dump")
+        .arg("--root")
+        .arg(&root)
+        .output()
+        .expect("run dump");
+    let text = invisible_safe_output("dump", &dump);
+    assert_eq!(
+        dump.status.code(),
+        Some(1),
+        "dump accepted the name:\n{text}"
+    );
+    assert!(
+        dump.stdout.is_empty()
+            && text.contains("unsupported control-bearing filesystem name")
+            && text.contains(rendered),
+        "dump did not reject the bidirectional-control name:\n{text}"
+    );
+
+    let verify = isolated_command()
+        .arg("verify")
+        .arg("--guide")
+        .arg(root.join("GUIDE.md"))
+        .arg("--root")
+        .arg(&root)
+        .output()
+        .expect("run verify");
+    let text = invisible_safe_output("verify", &verify);
+    assert_eq!(
+        verify.status.code(),
+        Some(1),
+        "verify accepted a directory holding the name:\n{text}"
+    );
+    assert!(
+        text.contains("unsupported control-bearing filesystem name") && text.contains(rendered),
+        "verify did not reject the bidirectional-control name:\n{text}"
+    );
+}
+
+#[test]
+fn verify_diagnostics_escape_invisible_scalars() {
+    let temp = TempDir::new().expect("temporary invisible-scalar fixture");
+    let search = temp.path().join("workspace");
+    let root = search.join("r\u{2028}\u{e0041}\u{feff}");
+    fs::create_dir_all(&root).expect("create invisible-scalar root");
+    fs::write(
+        root.join("AGENTIC_NAVIGATION_GUIDE.md"),
+        "<agentic-navigation-guide>\n- a\u{200b}b.txt\n</agentic-navigation-guide>\n",
+    )
+    .expect("write invisible-scalar guide");
+    let separator = if cfg!(windows) { "\\\\" } else { "/" };
+    let entry = "\"a\\u{200B}b.txt\"";
+    let full_path = format!("r\\u{{2028}}\\u{{E0041}}\\u{{FEFF}}{separator}a\\u{{200B}}b.txt\"");
+
+    for (label, recursive, flags, status) in [
+        ("default", false, &[][..], 1),
+        ("github-actions", false, &["--github-actions-check"][..], 1),
+        ("post-tool-use", false, &["--post-tool-use-hook"][..], 2),
+        ("recursive", true, &[][..], 1),
+    ] {
+        let mut command = isolated_command();
+        command.arg("verify");
+        if recursive {
+            command.arg("--recursive").arg("--root").arg(&search);
+        } else {
+            command.arg("--root").arg(&root);
+        }
+        let output = command.args(flags).output().expect("run verify");
+        let context = format!("verify in {label} mode");
+        let text = invisible_safe_output(&context, &output);
+        assert_eq!(output.status.code(), Some(status), "{context}:\n{text}");
+        assert!(
+            text.contains(entry) && text.contains(&full_path),
+            "{context} omitted the escaped entry {entry:?} or path {full_path:?}:\n{text}"
+        );
+    }
+}

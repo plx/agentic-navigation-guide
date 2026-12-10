@@ -7,7 +7,7 @@
 use crate::path_codec::render_raw_bytes;
 #[cfg(windows)]
 use crate::path_codec::render_wide_units;
-use crate::path_codec::{contains_control, render_utf8_component};
+use crate::path_codec::{contains_display_unsafe, render_utf8_component};
 use crate::proven::anchor::{
     anchor_resolution_plan, beneath_plan, classify_tail, parent_reduction_outcome,
     parent_reduction_plan, AnchorResolution, AnchorStep, BeneathPlan, BeneathStep, ComponentKind,
@@ -442,16 +442,17 @@ fn implicit_escape(logical_path: &Path) -> GuideInputError {
 }
 
 /// Render a path for a diagnostic, as the contract's diagnostic rules
-/// require: as written when it is UTF-8 without a control character (C0,
-/// DEL, or C1), and otherwise in the reversible, double-quoted form of the
-/// verified `path_codec` renderers, which escape every control and every
-/// non-UTF-8 byte or ill-formed UTF-16 code unit. The whole path selects the
+/// require: as written when it is UTF-8 without a display-unsafe scalar (a
+/// C0, DEL, or C1 control, or an invisible scalar), and otherwise in the
+/// reversible, double-quoted form of the verified `path_codec` renderers,
+/// which escape every display-unsafe scalar and every non-UTF-8 byte or
+/// ill-formed UTF-16 code unit. The whole path selects the
 /// form. At most `MAX_DIAGNOSTIC_CHARS` scalars, bytes, or code units are
 /// shown; a cut path ends with `…`, after the reversible form's closing quote.
 pub(crate) fn render_path(path: &Path) -> String {
     let value = path.as_os_str();
     if let Some(text) = value.to_str() {
-        return render_bounded_text(text, contains_control(text));
+        return render_bounded_text(text, contains_display_unsafe(text));
     }
 
     #[cfg(unix)]
@@ -1374,6 +1375,16 @@ mod diagnostic_rendering_tests {
             render_path(Path::new("r\u{1b}[31mX\u{7f}\u{9b}\n\"\\/GUIDE.md")),
             "\"r\\u{001B}[31mX\\u{007F}\\u{009B}\\n\\\"\\\\/GUIDE.md\""
         );
+    }
+
+    #[test]
+    fn invisible_scalars_select_the_reversible_form() {
+        assert_eq!(
+            render_path(Path::new("a\u{202e}b\u{200b}c\u{2028}d\u{e0041}")),
+            "\"a\\u{202E}b\\u{200B}c\\u{2028}d\\u{E0041}\""
+        );
+        // A visible space-like scalar is not invisible.
+        assert_eq!(render_path(Path::new("a\u{a0}b")), "a\u{a0}b");
     }
 
     #[test]
