@@ -5583,3 +5583,449 @@ fn issue_49_internal_trust_ids(source: &str) -> std::collections::BTreeSet<&str>
         })
         .collect()
 }
+
+/// Guide bodies whose failures embed a root-derived path: a missing item
+/// (`ItemNotFound`) and an unsatisfied top-level placeholder
+/// (`PlaceholderNoUnmentionedItems`). The third field is the rendered path
+/// tail that follows the root's final separator.
+#[cfg(unix)]
+const ROOT_DERIVED_BODIES: [(&str, &str, &str); 2] = [
+    ("missing", "- missing.txt\n", "missing.txt"),
+    ("placeholder", "- AGENTIC_NAVIGATION_GUIDE.md\n- ...\n", ""),
+];
+
+/// Every verify diagnostic mode with its documented failure status.
+#[cfg(unix)]
+const ROOT_DERIVED_MODES: [(&str, &[&str], i32); 3] = [
+    ("default", &[], 1),
+    ("github-actions", &["--github-actions-check"], 1),
+    ("post-tool-use", &["--post-tool-use-hook"], 2),
+];
+
+#[cfg(unix)]
+struct RootDerivedCase {
+    label: String,
+    recursive: bool,
+    root: PathBuf,
+    expected_fragment: String,
+}
+
+#[cfg(unix)]
+fn write_root_derived_guide(directory: &Path, body: &str) {
+    fs::create_dir_all(directory).expect("create root-derived diagnostic fixture");
+    fs::write(
+        directory.join("AGENTIC_NAVIGATION_GUIDE.md"),
+        format!("<agentic-navigation-guide>\n{body}</agentic-navigation-guide>\n"),
+    )
+    .expect("write root-derived diagnostic guide");
+}
+
+#[cfg(unix)]
+fn upper_hex_escaped(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::new(), |mut escaped, byte| {
+        let _ = write!(escaped, "\\x{byte:02X}");
+        escaped
+    })
+}
+
+/// Run each case in every diagnostic mode and require the complete stdout and
+/// stderr byte streams to be control-safe, lossless, and to carry the
+/// reversible rendering of the root-derived path.
+#[cfg(unix)]
+fn assert_root_derived_cases_are_control_safe(cases: &[RootDerivedCase]) {
+    for case in cases {
+        for (mode, flags, status) in ROOT_DERIVED_MODES {
+            let context = format!("{} in {mode} mode", case.label);
+            let mut command = isolated_command();
+            command.arg("verify");
+            if case.recursive {
+                command.arg("--recursive");
+            }
+            let output = command
+                .args(flags)
+                .arg("--root")
+                .arg(&case.root)
+                .output()
+                .expect("run root-derived verification");
+
+            let mut bytes = output.stdout.clone();
+            bytes.extend_from_slice(&output.stderr);
+            let lossy = String::from_utf8_lossy(&bytes).into_owned();
+            assert_eq!(
+                output.status.code(),
+                Some(status),
+                "{context}: unexpected status:\n{lossy:?}"
+            );
+            assert!(
+                !bytes
+                    .iter()
+                    .any(|byte| (*byte < 0x20 && *byte != b'\n') || *byte == 0x7F),
+                "{context}: output carried a raw C0 control or DEL byte:\n{lossy:?}"
+            );
+            let text = String::from_utf8(bytes)
+                .unwrap_or_else(|_| panic!("{context}: output was not UTF-8:\n{lossy:?}"));
+            assert!(
+                !text
+                    .chars()
+                    .any(|ch| (ch.is_control() && ch != '\n') || ch == '\u{FFFD}'),
+                "{context}: output carried a control or lossy replacement character:\n{text:?}"
+            );
+            assert!(
+                text.contains(&case.expected_fragment),
+                "{context}: output omitted the reversible path {:?}:\n{text:?}",
+                case.expected_fragment
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn verify_renders_escape_bearing_root_paths_control_safely() {
+    const NAME: &str = "r\u{1b}[31mX";
+
+    let temp = TempDir::new().expect("temporary escape-bearing root fixture");
+    let mut cases = Vec::new();
+    for (body_label, body, tail) in ROOT_DERIVED_BODIES {
+        let expected_fragment = format!("r\\u{{001B}}[31mX/{tail}\"");
+
+        // The caller selects the escape-bearing directory as the root.
+        let single = temp.path().join(format!("single-{body_label}")).join(NAME);
+        write_root_derived_guide(&single, body);
+        cases.push(RootDerivedCase {
+            label: format!("single-guide {body_label}"),
+            recursive: false,
+            root: single,
+            expected_fragment: expected_fragment.clone(),
+        });
+
+        // Recursive discovery finds the escape-bearing directory inside the
+        // scanned, untrusted tree.
+        let search = temp.path().join(format!("recursive-{body_label}"));
+        write_root_derived_guide(&search.join(NAME), body);
+        cases.push(RootDerivedCase {
+            label: format!("recursive {body_label}"),
+            recursive: true,
+            root: search,
+            expected_fragment,
+        });
+    }
+
+    assert_root_derived_cases_are_control_safe(&cases);
+}
+
+#[cfg(unix)]
+#[test]
+fn verify_preserves_non_utf8_root_bytes_without_replacement() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let name = std::ffi::OsStr::from_bytes(b"r\xFF");
+    let temp = TempDir::new().expect("temporary non-UTF-8 root fixture");
+    if let Err(error) = fs::create_dir(temp.path().join(name)) {
+        if cfg!(target_os = "linux") {
+            panic!("Linux must accept a non-UTF-8 directory name: {error}");
+        }
+        eprintln!(
+            "non_utf8_verify_root unavailable_on={} expected=host-rejects-non-utf8-names ({error})",
+            std::env::consts::OS
+        );
+        return;
+    }
+
+    let mut cases = Vec::new();
+    for (body_label, body, tail) in ROOT_DERIVED_BODIES {
+        // A non-UTF-8 path renders every raw byte, so the fragment begins at
+        // the rejected name and runs through the closing quote.
+        let single = temp.path().join(format!("single-{body_label}")).join(name);
+        write_root_derived_guide(&single, body);
+        let mut tail_bytes = b"r\xFF/".to_vec();
+        tail_bytes.extend_from_slice(tail.as_bytes());
+        cases.push(RootDerivedCase {
+            label: format!("single-guide {body_label}"),
+            recursive: false,
+            root: single,
+            expected_fragment: format!("{}\"", upper_hex_escaped(&tail_bytes)),
+        });
+
+        // Discovery rejects a non-UTF-8 scanned name before verification, so
+        // the recursive case selects a non-UTF-8 search root instead.
+        let search = temp
+            .path()
+            .join(format!("recursive-{body_label}"))
+            .join(name);
+        write_root_derived_guide(&search.join("module"), body);
+        let mut tail_bytes = b"r\xFF/module/".to_vec();
+        tail_bytes.extend_from_slice(tail.as_bytes());
+        cases.push(RootDerivedCase {
+            label: format!("recursive {body_label}"),
+            recursive: true,
+            root: search,
+            expected_fragment: format!("{}\"", upper_hex_escaped(&tail_bytes)),
+        });
+    }
+
+    assert_root_derived_cases_are_control_safe(&cases);
+}
+
+/// Run `init` and `dump --output` beneath `root`, in default and verbose
+/// modes, and require their complete output (the created-at line and the
+/// informational log lines, which default mode also prints) to be free of
+/// every control character and of U+FFFD while carrying each expected
+/// reversible path fragment. `fragment` renders a path suffix that begins at
+/// the root's final component.
+#[cfg(unix)]
+fn assert_generation_paths_are_control_safe(
+    temp: &Path,
+    name: &std::ffi::OsStr,
+    fragment: impl Fn(&str) -> String,
+) {
+    let cases: [(&str, &[&str], &str, &[&str]); 4] = [
+        ("init default", &[], "init", &["", "/G.md"]),
+        (
+            "init verbose",
+            &["--log-level", "verbose"],
+            "init",
+            &["", "/G.md"],
+        ),
+        ("dump default", &[], "dump", &["/G.md"]),
+        (
+            "dump verbose",
+            &["--log-level", "verbose"],
+            "dump",
+            &["", "/G.md"],
+        ),
+    ];
+    for (label, global, subcommand, suffixes) in cases {
+        let root = temp.join(label.replace(' ', "-")).join(name);
+        fs::create_dir_all(root.join("src")).expect("create generation fixture");
+        fs::write(root.join("src/main.rs"), "").expect("write generation fixture");
+
+        let mut command = isolated_command();
+        // Forced logger color would add the logger's own escapes.
+        command.env_remove("CLICOLOR_FORCE");
+        let output = command
+            .args(global)
+            .arg(subcommand)
+            .arg("--root")
+            .arg(&root)
+            .arg("--output")
+            .arg(root.join("G.md"))
+            .output()
+            .expect("run generation command");
+
+        let mut bytes = output.stdout.clone();
+        bytes.extend_from_slice(&output.stderr);
+        let lossy = String::from_utf8_lossy(&bytes).into_owned();
+        assert!(
+            output.status.success(),
+            "{label}: generation failed:\n{lossy:?}"
+        );
+        let text = String::from_utf8(bytes)
+            .unwrap_or_else(|_| panic!("{label}: output was not UTF-8:\n{lossy:?}"));
+        assert!(
+            !text
+                .chars()
+                .any(|ch| (ch.is_control() && ch != '\n') || ch == '\u{FFFD}'),
+            "{label}: output carried a raw control or lossy replacement:\n{text:?}"
+        );
+        for suffix in suffixes {
+            let expected = fragment(suffix);
+            assert!(
+                text.contains(&expected),
+                "{label}: output omitted the reversible path {expected:?}:\n{text:?}"
+            );
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn generation_renders_control_bearing_paths_reversibly() {
+    let temp = TempDir::new().expect("temporary control-bearing generation fixture");
+    assert_generation_paths_are_control_safe(
+        temp.path(),
+        std::ffi::OsStr::new("e\u{1b}[31mX\u{1}\u{9b}Y"),
+        |suffix| format!("e\\u{{001B}}[31mX\\u{{0001}}\\u{{009B}}Y{suffix}\""),
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn generation_preserves_non_utf8_path_bytes_without_replacement() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let name = std::ffi::OsStr::from_bytes(b"n\xFF");
+    let temp = TempDir::new().expect("temporary non-UTF-8 generation fixture");
+    if let Err(error) = fs::create_dir(temp.path().join(name)) {
+        if cfg!(target_os = "linux") {
+            panic!("Linux must accept a non-UTF-8 directory name: {error}");
+        }
+        eprintln!(
+            "non_utf8_generation_path unavailable_on={} expected=host-rejects-non-utf8-names ({error})",
+            std::env::consts::OS
+        );
+        return;
+    }
+
+    assert_generation_paths_are_control_safe(temp.path(), name, |suffix| {
+        let mut bytes = b"n\xFF".to_vec();
+        bytes.extend_from_slice(suffix.as_bytes());
+        format!("{}\"", upper_hex_escaped(&bytes))
+    });
+}
+
+/// Invisible scalars used by the bidirectional-control and invisible-scalar
+/// regressions. None may reach any output stream raw.
+const INVISIBLE_SAMPLES: [char; 7] = [
+    '\u{202e}',
+    '\u{2066}',
+    '\u{61c}',
+    '\u{200b}',
+    '\u{2028}',
+    '\u{feff}',
+    '\u{e0041}',
+];
+
+/// Require stdout and stderr together to be UTF-8 without a raw control
+/// (other than line feed) or a raw invisible sample, and return them.
+fn invisible_safe_output(context: &str, output: &Output) -> String {
+    let mut bytes = output.stdout.clone();
+    bytes.extend_from_slice(&output.stderr);
+    let lossy = String::from_utf8_lossy(&bytes).into_owned();
+    let text = String::from_utf8(bytes)
+        .unwrap_or_else(|_| panic!("{context}: output was not UTF-8:\n{lossy:?}"));
+    assert!(
+        !text
+            .chars()
+            .any(|ch| (ch.is_control() && ch != '\n' && ch != '\r')
+                || INVISIBLE_SAMPLES.contains(&ch)),
+        "{context}: output carried a raw control or invisible scalar:\n{text:?}"
+    );
+    text
+}
+
+#[test]
+fn check_rejects_bidirectional_controls_in_guide_paths() {
+    let temp = TempDir::new().expect("temporary bidirectional-control guide fixture");
+    for (index, (entry, rendered)) in [
+        ("safe\u{202e}txt.exe", "safe\\u{202E}txt.exe"),
+        ("src/a\u{2066}b\u{2069}.rs", "a\\u{2066}b\\u{2069}.rs"),
+        ("\"quoted \u{61c}name\"", "quoted \\u{061C}name"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let guide = temp.path().join(format!("GUIDE-{index}.md"));
+        fs::write(
+            &guide,
+            format!("<agentic-navigation-guide>\n- {entry}\n</agentic-navigation-guide>\n"),
+        )
+        .expect("write bidirectional-control guide");
+        let output = isolated_command()
+            .arg("check")
+            .arg("--guide")
+            .arg(&guide)
+            .output()
+            .expect("run check");
+        let context = format!("check of {entry:?}");
+        let text = invisible_safe_output(&context, &output);
+        assert_eq!(output.status.code(), Some(1), "{context} passed:\n{text}");
+        assert!(
+            text.contains("line 2: invalid path format") && text.contains(rendered),
+            "{context} did not name the escaped path {rendered:?}:\n{text}"
+        );
+    }
+}
+
+#[test]
+fn generation_and_verification_reject_bidirectional_control_names() {
+    let temp = TempDir::new().expect("temporary bidirectional-control name fixture");
+    let root = temp.path().join("root");
+    fs::create_dir(&root).expect("create root");
+    fs::write(root.join("listed.txt"), "").expect("write listed file");
+    fs::write(root.join("invoice\u{202e}fdp.exe"), "").expect("write bidi-named file");
+    fs::write(
+        root.join("GUIDE.md"),
+        "<agentic-navigation-guide>\n- listed.txt\n- ...\n</agentic-navigation-guide>\n",
+    )
+    .expect("write guide");
+    let rendered = "\"invoice\\u{202E}fdp.exe\"";
+
+    let dump = isolated_command()
+        .arg("dump")
+        .arg("--root")
+        .arg(&root)
+        .output()
+        .expect("run dump");
+    let text = invisible_safe_output("dump", &dump);
+    assert_eq!(
+        dump.status.code(),
+        Some(1),
+        "dump accepted the name:\n{text}"
+    );
+    assert!(
+        dump.stdout.is_empty()
+            && text.contains("unsupported control-bearing filesystem name")
+            && text.contains(rendered),
+        "dump did not reject the bidirectional-control name:\n{text}"
+    );
+
+    let verify = isolated_command()
+        .arg("verify")
+        .arg("--guide")
+        .arg(root.join("GUIDE.md"))
+        .arg("--root")
+        .arg(&root)
+        .output()
+        .expect("run verify");
+    let text = invisible_safe_output("verify", &verify);
+    assert_eq!(
+        verify.status.code(),
+        Some(1),
+        "verify accepted a directory holding the name:\n{text}"
+    );
+    assert!(
+        text.contains("unsupported control-bearing filesystem name") && text.contains(rendered),
+        "verify did not reject the bidirectional-control name:\n{text}"
+    );
+}
+
+#[test]
+fn verify_diagnostics_escape_invisible_scalars() {
+    let temp = TempDir::new().expect("temporary invisible-scalar fixture");
+    let search = temp.path().join("workspace");
+    let root = search.join("r\u{2028}\u{e0041}\u{feff}");
+    fs::create_dir_all(&root).expect("create invisible-scalar root");
+    fs::write(
+        root.join("AGENTIC_NAVIGATION_GUIDE.md"),
+        "<agentic-navigation-guide>\n- a\u{200b}b.txt\n</agentic-navigation-guide>\n",
+    )
+    .expect("write invisible-scalar guide");
+    let separator = if cfg!(windows) { "\\\\" } else { "/" };
+    let entry = "\"a\\u{200B}b.txt\"";
+    let full_path = format!("r\\u{{2028}}\\u{{E0041}}\\u{{FEFF}}{separator}a\\u{{200B}}b.txt\"");
+
+    for (label, recursive, flags, status) in [
+        ("default", false, &[][..], 1),
+        ("github-actions", false, &["--github-actions-check"][..], 1),
+        ("post-tool-use", false, &["--post-tool-use-hook"][..], 2),
+        ("recursive", true, &[][..], 1),
+    ] {
+        let mut command = isolated_command();
+        command.arg("verify");
+        if recursive {
+            command.arg("--recursive").arg("--root").arg(&search);
+        } else {
+            command.arg("--root").arg(&root);
+        }
+        let output = command.args(flags).output().expect("run verify");
+        let context = format!("verify in {label} mode");
+        let text = invisible_safe_output(&context, &output);
+        assert_eq!(output.status.code(), Some(status), "{context}:\n{text}");
+        assert!(
+            text.contains(entry) && text.contains(&full_path),
+            "{context} omitted the escaped entry {entry:?} or path {full_path:?}:\n{text}"
+        );
+    }
+}

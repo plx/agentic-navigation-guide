@@ -3,6 +3,7 @@
 use super::output;
 use crate::dumper::Dumper;
 use crate::errors::Result;
+use crate::guide_input::render_path;
 use crate::types::Config;
 use clap::Args;
 use std::path::PathBuf;
@@ -56,7 +57,7 @@ impl DumpArgs {
         };
 
         let generate = || -> Result<String> {
-            log::debug!("Dumping directory: {}", root_path.display());
+            log::debug!("Dumping directory: {}", render_path(&root_path));
             let dumper = Dumper::new(&root_path)
                 .with_max_depth(depth)
                 .with_exclude_patterns(&exclude)?
@@ -71,7 +72,7 @@ impl DumpArgs {
         if let Some(output_path) = output_path {
             output::generate_to_file(&root_path, &output_path, || {
                 let generated = generate()?;
-                log::info!("Writing output to: {}", output_path.display());
+                log::info!("Writing output to: {}", render_path(&output_path));
                 Ok(generated.into_bytes())
             })?;
         } else {

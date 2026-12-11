@@ -17,9 +17,14 @@
 //! - [`render_utf8_component`] and the non-UTF-8 renderers `render_raw_bytes`
 //!   (Unix bytes) and `render_wide_units` (Windows code units) emit the
 //!   reversible double-quoted diagnostic forms. The `theorem_rendered_*`
-//!   theorems prove that each contains no C0 control and no DEL, that it is
-//!   delimited by double quotes, and that a decoder recovers the exact input
-//!   from it, so distinct names never share a diagnostic.
+//!   theorems prove that each contains no display-unsafe scalar (no Unicode
+//!   control character, C1 controls such as U+009B included, and no
+//!   invisible scalar: default-ignorable code points such as bidirectional
+//!   controls, zero-width characters, and tag characters, and U+2028 and
+//!   U+2029), that it is delimited by double quotes, and that a decoder
+//!   recovers the exact input from it, so distinct names never share a
+//!   diagnostic. [`display_safe_text`] passes display-safe text through and
+//!   renders anything else.
 //!
 //! [`render_os_component`] inspects host `OsStr` representations, which
 //! Verus does not model; it only selects which verified renderer runs.
@@ -46,15 +51,72 @@ verus! {
 // Component classes ("Path expressions")
 // ---------------------------------------------------------------------------
 
-/// NUL, CR, LF, HTAB, every other C0 control (U+0000 through U+001F), and
-/// DEL (U+007F): the scalars that no decoded path component may contain.
+/// Unicode `Bidi_Control`: U+061C, U+200E, U+200F, U+202A through U+202E,
+/// and U+2066 through U+2069. These formatting controls make text display in
+/// a different order than it is stored.
+pub(crate) open spec fn is_bidi_control(c: char) -> bool {
+    ||| c == '\u{61c}'
+    ||| c == '\u{200e}'
+    ||| c == '\u{200f}'
+    ||| ('\u{202a}' <= c && c <= '\u{202e}')
+    ||| ('\u{2066}' <= c && c <= '\u{2069}')
+}
+
+/// NUL, CR, LF, HTAB, every other C0 control (U+0000 through U+001F), DEL
+/// (U+007F), and every bidirectional control: the scalars that no decoded
+/// path component may contain.
 pub(crate) open spec fn is_forbidden_control(c: char) -> bool {
-    c <= '\u{1f}' || c == '\u{7f}'
+    c <= '\u{1f}' || c == '\u{7f}' || is_bidi_control(c)
 }
 
 /// Some scalar of `s` is a forbidden control.
 pub(crate) open spec fn has_forbidden_control(s: Seq<char>) -> bool {
     exists|i: int| 0 <= i < s.len() && #[trigger] is_forbidden_control(s[i])
+}
+
+/// The Unicode control characters (general category `Cc`): the C0 controls
+/// U+0000 through U+001F, DEL, and the C1 controls U+0080 through U+009F.
+/// A terminal may act on any of them (U+009B, for example, introduces a
+/// control sequence), so a diagnostic never emits one raw. Names may still
+/// contain C1 controls; only `is_forbidden_control` is rejected in a path.
+pub(crate) open spec fn is_control(c: char) -> bool {
+    c <= '\u{1f}' || ('\u{7f}' <= c && c <= '\u{9f}')
+}
+
+/// The invisible scalars: every Unicode 16.0 `Default_Ignorable_Code_Point`
+/// (bidirectional controls, zero-width characters, the byte-order mark, the
+/// soft hyphen, fillers, variation selectors, and tag characters) and the
+/// line and paragraph separators U+2028 and U+2029. Names may contain them,
+/// except the bidirectional controls, but a diagnostic never shows one raw.
+pub(crate) open spec fn is_invisible(c: char) -> bool {
+    ||| c == '\u{ad}'
+    ||| c == '\u{34f}'
+    ||| c == '\u{61c}'
+    ||| ('\u{115f}' <= c && c <= '\u{1160}')
+    ||| ('\u{17b4}' <= c && c <= '\u{17b5}')
+    ||| ('\u{180b}' <= c && c <= '\u{180f}')
+    ||| ('\u{200b}' <= c && c <= '\u{200f}')
+    ||| ('\u{2028}' <= c && c <= '\u{202e}')
+    ||| ('\u{2060}' <= c && c <= '\u{206f}')
+    ||| c == '\u{3164}'
+    ||| ('\u{fe00}' <= c && c <= '\u{fe0f}')
+    ||| c == '\u{feff}'
+    ||| c == '\u{ffa0}'
+    ||| ('\u{fff0}' <= c && c <= '\u{fff8}')
+    ||| ('\u{1bca0}' <= c && c <= '\u{1bca3}')
+    ||| ('\u{1d173}' <= c && c <= '\u{1d17a}')
+    ||| ('\u{e0000}' <= c && c <= '\u{e0fff}')
+}
+
+/// A scalar that a diagnostic never shows raw: a control or an invisible
+/// scalar.
+pub(crate) open spec fn is_display_unsafe(c: char) -> bool {
+    is_control(c) || is_invisible(c)
+}
+
+/// Some scalar of `s` is display-unsafe.
+pub(crate) open spec fn has_display_unsafe(s: Seq<char>) -> bool {
+    exists|i: int| 0 <= i < s.len() && #[trigger] is_display_unsafe(s[i])
 }
 
 /// ASCII `[A-Za-z]`.
@@ -233,6 +295,31 @@ pub(crate) open spec fn unicode_escape(code: u16) -> Seq<char> {
     ]
 }
 
+/// `\u{XXXXX}`: the five uppercase hexadecimal digits of `v`, a
+/// supplementary-plane value below U+100000.
+pub(crate) open spec fn wide_escape(v: u32) -> Seq<char> {
+    seq![
+        '\\',
+        'u',
+        '{',
+        hex_digit((v >> 16u32) & 0xFu32),
+        hex_digit((v >> 12u32) & 0xFu32),
+        hex_digit((v >> 8u32) & 0xFu32),
+        hex_digit((v >> 4u32) & 0xFu32),
+        hex_digit(v & 0xFu32),
+        '}',
+    ]
+}
+
+/// The escape of a scalar: four digits through U+FFFF and five above.
+pub(crate) open spec fn scalar_escape(c: char) -> Seq<char> {
+    if (c as u32) <= 0xFFFFu32 {
+        unicode_escape(c as u16)
+    } else {
+        wide_escape(c as u32)
+    }
+}
+
 /// `\xNN`: the two uppercase hexadecimal digits of `byte`.
 pub(crate) open spec fn byte_escape(byte: u8) -> Seq<char> {
     let v = byte as u32;
@@ -240,8 +327,10 @@ pub(crate) open spec fn byte_escape(byte: u8) -> Seq<char> {
 }
 
 /// The diagnostic rendering of one valid UTF-8 scalar: `\"`, `\\`, `\0`,
-/// `\t`, `\n`, and `\r`; uppercase `\u{XXXX}` for every other C0 control and
-/// DEL; and the scalar itself otherwise.
+/// `\t`, `\n`, and `\r`; uppercase `\u{XXXX}` (five digits above U+FFFF)
+/// for every other display-unsafe scalar, namely the remaining C0 controls,
+/// DEL, the C1 controls, and the invisible scalars; and the scalar itself
+/// otherwise.
 pub(crate) open spec fn render_char(c: char) -> Seq<char> {
     if c == '"' {
         seq!['\\', '"']
@@ -255,8 +344,8 @@ pub(crate) open spec fn render_char(c: char) -> Seq<char> {
         seq!['\\', 'n']
     } else if c == '\r' {
         seq!['\\', 'r']
-    } else if is_forbidden_control(c) {
-        unicode_escape(c as u16)
+    } else if is_display_unsafe(c) {
+        scalar_escape(c)
     } else {
         seq![c]
     }
@@ -323,6 +412,28 @@ pub(crate) open spec fn decode_unicode_escape(t: Seq<char>) -> Option<u16> {
     }
 }
 
+/// The value denoted by a five-digit `\u{XXXXX}` escape at the start of `t`.
+pub(crate) open spec fn decode_wide_escape(t: Seq<char>) -> Option<u32> {
+    if t.len() >= 9 && t[0] == '\\' && t[1] == 'u' && t[2] == '{' && t[8] == '}' {
+        match (hex_value(t[3]), hex_value(t[4]), hex_value(t[5]), hex_value(t[6]), hex_value(t[7])) {
+            (Some(a), Some(b), Some(c), Some(d), Some(e)) => Some(
+                (a << 16u32) | (b << 12u32) | (c << 8u32) | (d << 4u32) | e,
+            ),
+            _ => None,
+        }
+    } else {
+        None
+    }
+}
+
+/// The value of a scalar that [`render_char`] writes as a `\u{...}` escape:
+/// a Unicode scalar value that is display-unsafe.
+pub(crate) open spec fn is_escaped_value(v: u32) -> bool {
+    &&& v <= 0x10FFFFu32
+    &&& !(0xD800u32 <= v && v <= 0xDFFFu32)
+    &&& is_display_unsafe(v as char)
+}
+
 /// The byte denoted by a `\xNN` escape at the start of `t`.
 pub(crate) open spec fn decode_byte_escape(t: Seq<char>) -> Option<u8> {
     if t.len() >= 4 && t[0] == '\\' && t[1] == 'x' {
@@ -337,7 +448,8 @@ pub(crate) open spec fn decode_byte_escape(t: Seq<char>) -> Option<u8> {
 
 /// Decodes the text after the opening quote of a rendered UTF-8 name through
 /// its closing quote, returning the scalars and the text that follows.
-/// Raw forbidden controls are never accepted.
+/// Raw display-unsafe scalars are never accepted, and a `\u{...}` escape is
+/// accepted only for a display-unsafe scalar.
 pub(crate) open spec fn decode_rendered_chars(t: Seq<char>) -> Option<(Seq<char>, Seq<char>)>
     decreases t.len(),
 {
@@ -351,17 +463,23 @@ pub(crate) open spec fn decode_rendered_chars(t: Seq<char>) -> Option<(Seq<char>
                 Some(r) => Some((seq![simple_unescape(t[1])->0] + r.0, r.1)),
                 None => None,
             }
-        } else if t.len() >= 8 && decode_unicode_escape(t) is Some
-            && decode_unicode_escape(t)->0 <= 0x7Fu16
-        {
+        } else if t.len() >= 8 && decode_unicode_escape(t) is Some && is_escaped_value(
+            decode_unicode_escape(t)->0 as u32,
+        ) {
             match decode_rendered_chars(t.subrange(8, t.len() as int)) {
                 Some(r) => Some((seq![(decode_unicode_escape(t)->0 as u32) as char] + r.0, r.1)),
+                None => None,
+            }
+        } else if t.len() >= 9 && decode_wide_escape(t) is Some && decode_wide_escape(t)->0
+            > 0xFFFFu32 && is_escaped_value(decode_wide_escape(t)->0) {
+            match decode_rendered_chars(t.subrange(9, t.len() as int)) {
+                Some(r) => Some((seq![decode_wide_escape(t)->0 as char] + r.0, r.1)),
                 None => None,
             }
         } else {
             None
         }
-    } else if is_forbidden_control(t[0]) {
+    } else if is_display_unsafe(t[0]) {
         None
     } else {
         match decode_rendered_chars(t.drop_first()) {
@@ -436,13 +554,19 @@ pub(crate) open spec fn decode_rendered_units(t: Seq<char>) -> Option<(Seq<u16>,
 
 } // verus!
 
-/// Return whether `ch` is NUL, CR, LF, HTAB, another C0 control, or DEL.
+/// Return whether `ch` is NUL, CR, LF, HTAB, another C0 control, DEL, or a
+/// bidirectional control.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         r == is_forbidden_control(ch),
 ))]
 pub(crate) fn is_forbidden_control_char(ch: char) -> bool {
-    ch <= '\u{1f}' || ch == '\u{7f}'
+    ch <= '\u{1f}'
+        || ch == '\u{7f}'
+        || matches!(
+            ch,
+            '\u{61c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        )
 }
 
 /// Return whether `component` begins with an ASCII letter followed by `:`.
@@ -463,7 +587,7 @@ pub(crate) fn has_windows_drive_prefix(component: &str) -> bool {
 }
 
 /// Return whether any scalar of `value` is NUL, CR, LF, HTAB, another C0
-/// control, or DEL.
+/// control, DEL, or a bidirectional control.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         r == has_forbidden_control(value@),
@@ -494,6 +618,110 @@ pub(crate) fn contains_forbidden_control(value: &str) -> bool {
             }
             None => return false,
         }
+    }
+}
+
+/// Return whether `ch` is a Unicode control character: a C0 control, DEL,
+/// or a C1 control.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == is_control(ch),
+))]
+pub(crate) fn is_control_char(ch: char) -> bool {
+    ch <= '\u{1f}' || ('\u{7f}'..='\u{9f}').contains(&ch)
+}
+
+/// Return whether `ch` is invisible: a default-ignorable code point or a line
+/// or paragraph separator.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == is_invisible(ch),
+))]
+pub(crate) fn is_invisible_char(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{ad}'
+            | '\u{34f}'
+            | '\u{61c}'
+            | '\u{115f}'..='\u{1160}'
+            | '\u{17b4}'..='\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}'
+            | '\u{ffa0}'
+            | '\u{fff0}'..='\u{fff8}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
+            | '\u{e0000}'..='\u{e0fff}'
+    )
+}
+
+/// Return whether a diagnostic must escape `ch`: it is a control or an
+/// invisible scalar.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == is_display_unsafe(ch),
+))]
+pub(crate) fn is_display_unsafe_char(ch: char) -> bool {
+    is_control_char(ch) || is_invisible_char(ch)
+}
+
+/// Return whether any scalar of `value` is display-unsafe.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        r == has_display_unsafe(value@),
+))]
+pub(crate) fn contains_display_unsafe(value: &str) -> bool {
+    let mut chars = value.chars();
+    #[cfg(verus_keep_ghost)]
+    proof_decl! {
+        let ghost mut index: int = 0int;
+    }
+    #[cfg_attr(verus_keep_ghost, verus_spec(
+        invariant
+            0 <= index <= value@.len(),
+            chars.remaining() == value@.skip(index),
+            forall|k: int| 0 <= k < index ==> !is_display_unsafe(#[trigger] value@[k]),
+        decreases value@.len() - index
+    ))]
+    loop {
+        match chars.next() {
+            Some(ch) => {
+                if is_display_unsafe_char(ch) {
+                    return true;
+                }
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    index = index + 1;
+                }
+            }
+            None => return false,
+        }
+    }
+}
+
+/// Return guide text for a diagnostic that names it: the text itself when
+/// it contains no display-unsafe scalar, and otherwise its reversible
+/// rendered form. Either way the result contains no display-unsafe scalar.
+#[cfg_attr(verus_keep_ghost, verus_spec(r =>
+    ensures
+        !has_display_unsafe(r@),
+        !has_display_unsafe(value@) ==> r@ == value@,
+        has_display_unsafe(value@) ==> r@ == rendered_component(value@),
+))]
+pub(crate) fn display_safe_text(value: &str) -> String {
+    if contains_display_unsafe(value) {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            theorem_rendered_is_display_safe(value@);
+        }
+        render_utf8_component(value)
+    } else {
+        value.to_owned()
     }
 }
 
@@ -700,6 +928,42 @@ fn push_byte_escape(out: &mut String, byte: u8) {
     }
 }
 
+/// Append `\u{XXXX}`, or `\u{XXXXX}` above U+FFFF, for `ch`.
+#[cfg_attr(verus_keep_ghost, verus_spec(
+    requires
+        (ch as u32) <= 0xFFFFFu32,
+    ensures
+        final(out)@ == old(out)@ + scalar_escape(ch),
+))]
+fn push_scalar_escape(out: &mut String, ch: char) {
+    let value = ch as u32;
+    if value <= 0xFFFF {
+        push_unicode_escape(out, ch as u16);
+    } else {
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            lemma_nibble(value >> 16u32);
+            lemma_nibble(value >> 12u32);
+            lemma_nibble(value >> 8u32);
+            lemma_nibble(value >> 4u32);
+            lemma_nibble(value);
+        }
+        out.push('\\');
+        out.push('u');
+        out.push('{');
+        out.push(upper_hex_digit((value >> 16) & 0xF));
+        out.push(upper_hex_digit((value >> 12) & 0xF));
+        out.push(upper_hex_digit((value >> 8) & 0xF));
+        out.push(upper_hex_digit((value >> 4) & 0xF));
+        out.push(upper_hex_digit(value & 0xF));
+        out.push('}');
+        #[cfg(verus_keep_ghost)]
+        proof! {
+            assert(out@ =~= old(out)@ + wide_escape(value));
+        }
+    }
+}
+
 /// Append the diagnostic rendering of one scalar.
 #[cfg_attr(verus_keep_ghost, verus_spec(
     ensures
@@ -731,8 +995,17 @@ fn push_rendered_char(out: &mut String, ch: char) {
             out.push('\\');
             out.push('r');
         }
-        '\u{1}'..='\u{1f}' | '\u{7f}' => push_unicode_escape(out, ch as u16),
-        _ => out.push(ch),
+        _ => {
+            if is_display_unsafe_char(ch) {
+                #[cfg(verus_keep_ghost)]
+                proof! {
+                    lemma_display_unsafe_is_below_wide_limit(ch);
+                }
+                push_scalar_escape(out, ch);
+            } else {
+                out.push(ch);
+            }
+        }
     }
     #[cfg(verus_keep_ghost)]
     proof! {
@@ -740,8 +1013,8 @@ fn push_rendered_char(out: &mut String, ch: char) {
     }
 }
 
-/// Render a valid UTF-8 name in the reversible, control-free, double-quoted
-/// diagnostic form.
+/// Render a valid UTF-8 name in the reversible, double-quoted diagnostic form,
+/// which contains no display-unsafe scalar.
 #[cfg_attr(verus_keep_ghost, verus_spec(r =>
     ensures
         r@ == rendered_component(value@),
@@ -1009,15 +1282,19 @@ proof fn lemma_hex_digit_value(n: u32)
     ensures
         hex_value(hex_digit(n)) == Some(n),
         !is_forbidden_control(hex_digit(n)),
+        !is_display_unsafe(hex_digit(n)),
+        hex_digit(n) != '}',
 {
 }
 
-/// The digit of every nibble decodes to that nibble and is not a control.
+/// The digit of every nibble decodes to that nibble and is display-safe.
 proof fn lemma_nibble_digit(x: u32)
     ensures
         x & 0xFu32 < 16,
         hex_value(hex_digit(x & 0xFu32)) == Some(x & 0xFu32),
         !is_forbidden_control(hex_digit(x & 0xFu32)),
+        !is_display_unsafe(hex_digit(x & 0xFu32)),
+        hex_digit(x & 0xFu32) != '}',
 {
     lemma_nibble(x);
     lemma_hex_digit_value(x & 0xFu32);
@@ -1044,6 +1321,40 @@ proof fn lemma_unicode_escape_decodes(code: u16, rest: Seq<char>)
     assert(t.subrange(8, t.len() as int) =~= rest);
 }
 
+/// Every display-unsafe scalar is below U+100000, so it has a four- or
+/// five-digit escape.
+pub(crate) proof fn lemma_display_unsafe_is_below_wide_limit(c: char)
+    ensures
+        is_display_unsafe(c) ==> (c as u32) <= 0xFFFFFu32,
+{
+}
+
+/// The five digits of `\u{XXXXX}` decode back to the value, and the text is
+/// not a four-digit escape.
+proof fn lemma_wide_escape_decodes(v: u32, rest: Seq<char>)
+    requires
+        0x10000u32 <= v <= 0xFFFFFu32,
+    ensures
+        decode_wide_escape(wide_escape(v) + rest) == Some(v),
+        decode_unicode_escape(wide_escape(v) + rest) is None,
+        (wide_escape(v) + rest).subrange(9, (wide_escape(v) + rest).len() as int) == rest,
+{
+    let t = wide_escape(v) + rest;
+    lemma_nibble_digit(v >> 16u32);
+    lemma_nibble_digit(v >> 12u32);
+    lemma_nibble_digit(v >> 8u32);
+    lemma_nibble_digit(v >> 4u32);
+    lemma_nibble_digit(v);
+    assert(((((v >> 16u32) & 0xFu32) << 16u32) | (((v >> 12u32) & 0xFu32) << 12u32) | (((v
+        >> 8u32) & 0xFu32) << 8u32) | (((v >> 4u32) & 0xFu32) << 4u32) | (v & 0xFu32)) == v)
+        by (bit_vector)
+        requires
+            v <= 0xFFFFFu32,
+    ;
+    assert(t[7] == hex_digit(v & 0xFu32));
+    assert(t.subrange(9, t.len() as int) =~= rest);
+}
+
 /// The two digits of `\xNN` decode back to the byte.
 proof fn lemma_byte_escape_decodes(byte: u8, rest: Seq<char>)
     ensures
@@ -1061,25 +1372,30 @@ proof fn lemma_byte_escape_decodes(byte: u8, rest: Seq<char>)
     assert(t.subrange(4, t.len() as int) =~= rest);
 }
 
-/// No scalar of a rendered UTF-8 scalar is a forbidden control.
+/// No scalar of a rendered UTF-8 scalar is display-unsafe.
 proof fn lemma_render_char_is_safe(c: char)
     ensures
         forall|j: int|
-            0 <= j < render_char(c).len() ==> !is_forbidden_control(#[trigger] render_char(c)[j]),
+            0 <= j < render_char(c).len() ==> !is_display_unsafe(#[trigger] render_char(c)[j]),
 {
-    if is_forbidden_control(c) && c != '\0' && c != '\t' && c != '\n' && c != '\r' {
-        let v = (c as u16) as u32;
-        lemma_nibble_digit(v >> 12u32);
-        lemma_nibble_digit(v >> 8u32);
-        lemma_nibble_digit(v >> 4u32);
-        lemma_nibble_digit(v);
+    if is_display_unsafe(c) && c != '\0' && c != '\t' && c != '\n' && c != '\r' {
+        if (c as u32) <= 0xFFFFu32 {
+            lemma_unicode_escape_is_safe(c as u16);
+        } else {
+            let v = c as u32;
+            lemma_nibble_digit(v >> 16u32);
+            lemma_nibble_digit(v >> 12u32);
+            lemma_nibble_digit(v >> 8u32);
+            lemma_nibble_digit(v >> 4u32);
+            lemma_nibble_digit(v);
+        }
     }
 }
 
 proof fn lemma_unicode_escape_is_safe(code: u16)
     ensures
         forall|j: int|
-            0 <= j < unicode_escape(code).len() ==> !is_forbidden_control(
+            0 <= j < unicode_escape(code).len() ==> !is_display_unsafe(
                 #[trigger] unicode_escape(code)[j],
             ),
 {
@@ -1093,9 +1409,7 @@ proof fn lemma_unicode_escape_is_safe(code: u16)
 proof fn lemma_byte_escape_is_safe(byte: u8)
     ensures
         forall|j: int|
-            0 <= j < byte_escape(byte).len() ==> !is_forbidden_control(
-                #[trigger] byte_escape(byte)[j],
-            ),
+            0 <= j < byte_escape(byte).len() ==> !is_display_unsafe(#[trigger] byte_escape(byte)[j]),
 {
     let v = byte as u32;
     lemma_nibble_digit(v >> 4u32);
@@ -1123,6 +1437,52 @@ proof fn lemma_delimited_flat_map_is_safe<A>(s: Seq<A>, f: spec_fn(A) -> Seq<cha
                     == s.flat_map(f)[k - 1];
             assert(!is_forbidden_control(f(s[i])[j]));
         }
+    }
+}
+
+/// A delimited `flat_map` whose every image is display-safe is display-safe.
+proof fn lemma_delimited_flat_map_is_display_safe<A>(s: Seq<A>, f: spec_fn(A) -> Seq<char>)
+    requires
+        forall|i: int, j: int|
+            0 <= i < s.len() && 0 <= j < f(s[i]).len() ==> !is_display_unsafe(
+                #[trigger] f(s[i])[j],
+            ),
+    ensures
+        !has_display_unsafe(seq!['"'] + s.flat_map(f) + seq!['"']),
+{
+    let t = seq!['"'] + s.flat_map(f) + seq!['"'];
+    if has_display_unsafe(t) {
+        let k = choose|k: int| 0 <= k < t.len() && #[trigger] is_display_unsafe(t[k]);
+        if 1 <= k < t.len() - 1 {
+            assert(t[k] == s.flat_map(f)[k - 1]);
+            lemma_flat_map_index(s, f, k - 1);
+            let (i, j) = choose|i: int, j: int|
+                0 <= i < s.len() && 0 <= j < f(s[i]).len() && #[trigger] f(s[i])[j]
+                    == s.flat_map(f)[k - 1];
+            assert(!is_display_unsafe(f(s[i])[j]));
+        }
+    }
+}
+
+/// Every forbidden control is display-unsafe: C0 controls and DEL are
+/// controls, and bidirectional controls are invisible.
+pub(crate) proof fn lemma_forbidden_control_is_display_unsafe(c: char)
+    ensures
+        is_forbidden_control(c) ==> is_display_unsafe(c),
+{
+}
+
+/// Display-safe text is free of forbidden controls.
+pub(crate) proof fn lemma_display_safe_has_no_forbidden_control(s: Seq<char>)
+    requires
+        !has_display_unsafe(s),
+    ensures
+        !has_forbidden_control(s),
+{
+    if has_forbidden_control(s) {
+        let k = choose|k: int| 0 <= k < s.len() && #[trigger] is_forbidden_control(s[k]);
+        lemma_forbidden_control_is_display_unsafe(s[k]);
+        assert(is_display_unsafe(s[k]));
     }
 }
 
@@ -1176,10 +1536,17 @@ proof fn lemma_render_char_decodes(c: char, after: Seq<char>)
     let t = render_char(c) + after;
     if c == '"' || c == '\\' || c == '\0' || c == '\t' || c == '\n' || c == '\r' {
         assert(t.subrange(2, t.len() as int) =~= after);
-    } else if is_forbidden_control(c) {
-        lemma_unicode_escape_decodes(c as u16, after);
-        assert(((c as u16) as u32) == c as u32);
-        assert((((c as u16) as u32) as char) == c);
+    } else if is_display_unsafe(c) {
+        lemma_display_unsafe_is_below_wide_limit(c);
+        assert(((c as u32) as char) == c);
+        if (c as u32) <= 0xFFFFu32 {
+            lemma_unicode_escape_decodes(c as u16, after);
+            assert(((c as u16) as u32) == c as u32);
+            assert(is_escaped_value((c as u16) as u32));
+        } else {
+            lemma_wide_escape_decodes(c as u32, after);
+            assert(is_escaped_value(c as u32));
+        }
     } else {
         assert(t.drop_first() =~= after);
     }
@@ -1350,18 +1717,21 @@ pub(crate) proof fn theorem_serialized_form_shape(s: Seq<char>)
     }
 }
 
-/// The rendered form of a valid UTF-8 name contains no C0 control and no DEL.
-pub(crate) proof fn theorem_rendered_has_no_control(s: Seq<char>)
+/// The rendered form of a valid UTF-8 name contains no display-unsafe scalar:
+/// no C0 control, DEL, or C1 control, and no invisible scalar.
+pub(crate) proof fn theorem_rendered_is_display_safe(s: Seq<char>)
     ensures
+        !has_display_unsafe(rendered_component(s)),
         !has_forbidden_control(rendered_component(s)),
 {
     assert forall|i: int, j: int|
-        0 <= i < s.len() && 0 <= j < render_char_fn()(s[i]).len() implies !is_forbidden_control(
+        0 <= i < s.len() && 0 <= j < render_char_fn()(s[i]).len() implies !is_display_unsafe(
         #[trigger] render_char_fn()(s[i])[j],
     ) by {
         lemma_render_char_is_safe(s[i]);
     }
-    lemma_delimited_flat_map_is_safe(s, render_char_fn());
+    lemma_delimited_flat_map_is_display_safe(s, render_char_fn());
+    lemma_display_safe_has_no_forbidden_control(rendered_component(s));
 }
 
 /// Every rendered form is delimited by double quotes.
@@ -1395,17 +1765,19 @@ pub(crate) proof fn theorem_rendered_injective(a: Seq<char>, b: Seq<char>)
     theorem_rendered_decodes(b, Seq::empty());
 }
 
-/// The rendered form of raw Unix bytes contains no C0 control and no DEL.
-pub(crate) proof fn theorem_rendered_bytes_have_no_control(bytes: Seq<u8>)
+/// The rendered form of raw Unix bytes contains no display-unsafe scalar.
+pub(crate) proof fn theorem_rendered_bytes_are_display_safe(bytes: Seq<u8>)
     ensures
+        !has_display_unsafe(rendered_bytes(bytes)),
         !has_forbidden_control(rendered_bytes(bytes)),
 {
     assert forall|i: int, j: int|
         0 <= i < bytes.len() && 0 <= j < byte_escape_fn()(bytes[i]).len()
-        implies !is_forbidden_control(#[trigger] byte_escape_fn()(bytes[i])[j]) by {
+        implies !is_display_unsafe(#[trigger] byte_escape_fn()(bytes[i])[j]) by {
         lemma_byte_escape_is_safe(bytes[i]);
     }
-    lemma_delimited_flat_map_is_safe(bytes, byte_escape_fn());
+    lemma_delimited_flat_map_is_display_safe(bytes, byte_escape_fn());
+    lemma_display_safe_has_no_forbidden_control(rendered_bytes(bytes));
 }
 
 /// The rendered form of raw Unix bytes decodes to exactly those bytes.
@@ -1429,17 +1801,19 @@ pub(crate) proof fn theorem_rendered_bytes_injective(a: Seq<u8>, b: Seq<u8>)
     theorem_rendered_bytes_decode(b, Seq::empty());
 }
 
-/// The rendered form of Windows code units contains no C0 control and no DEL.
-pub(crate) proof fn theorem_rendered_units_have_no_control(units: Seq<u16>)
+/// The rendered form of Windows code units contains no display-unsafe scalar.
+pub(crate) proof fn theorem_rendered_units_are_display_safe(units: Seq<u16>)
     ensures
+        !has_display_unsafe(rendered_units(units)),
         !has_forbidden_control(rendered_units(units)),
 {
     assert forall|i: int, j: int|
         0 <= i < units.len() && 0 <= j < unit_escape_fn()(units[i]).len()
-        implies !is_forbidden_control(#[trigger] unit_escape_fn()(units[i])[j]) by {
+        implies !is_display_unsafe(#[trigger] unit_escape_fn()(units[i])[j]) by {
         lemma_unicode_escape_is_safe(units[i]);
     }
-    lemma_delimited_flat_map_is_safe(units, unit_escape_fn());
+    lemma_delimited_flat_map_is_display_safe(units, unit_escape_fn());
+    lemma_display_safe_has_no_forbidden_control(rendered_units(units));
 }
 
 /// The rendered form of Windows code units decodes to exactly those units.
@@ -1470,6 +1844,66 @@ mod tests {
     use super::*;
     use std::fmt::Write;
 
+    /// Unicode 16.0 `Bidi_Control`, as listed in `PropList.txt`.
+    const BIDI_CONTROL: &[(u32, u32)] = &[
+        (0x061C, 0x061C),
+        (0x200E, 0x200F),
+        (0x202A, 0x202E),
+        (0x2066, 0x2069),
+    ];
+
+    /// Unicode 16.0 `Default_Ignorable_Code_Point`, as listed in
+    /// `DerivedCoreProperties.txt`.
+    const DEFAULT_IGNORABLE: &[(u32, u32)] = &[
+        (0x00AD, 0x00AD),
+        (0x034F, 0x034F),
+        (0x061C, 0x061C),
+        (0x115F, 0x1160),
+        (0x17B4, 0x17B5),
+        (0x180B, 0x180D),
+        (0x180E, 0x180E),
+        (0x180F, 0x180F),
+        (0x200B, 0x200F),
+        (0x202A, 0x202E),
+        (0x2060, 0x2064),
+        (0x2065, 0x2065),
+        (0x2066, 0x206F),
+        (0x3164, 0x3164),
+        (0xFE00, 0xFE0F),
+        (0xFEFF, 0xFEFF),
+        (0xFFA0, 0xFFA0),
+        (0xFFF0, 0xFFF8),
+        (0x1BCA0, 0x1BCA3),
+        (0x1D173, 0x1D17A),
+        (0xE0000, 0xE0000),
+        (0xE0001, 0xE0001),
+        (0xE0002, 0xE001F),
+        (0xE0020, 0xE007F),
+        (0xE0080, 0xE00FF),
+        (0xE0100, 0xE01EF),
+        (0xE01F0, 0xE0FFF),
+    ];
+
+    fn in_ranges(code: u32, ranges: &[(u32, u32)]) -> bool {
+        ranges
+            .iter()
+            .any(|&(low, high)| low <= code && code <= high)
+    }
+
+    /// The scalars no name may contain: C0 controls, DEL, and bidirectional
+    /// controls.
+    fn reference_forbidden(ch: char) -> bool {
+        let code = ch as u32;
+        code <= 0x1F || code == 0x7F || in_ranges(code, BIDI_CONTROL)
+    }
+
+    /// The scalars a diagnostic never shows raw: every Unicode control, every
+    /// default-ignorable code point, and the line and paragraph separators.
+    fn reference_display_unsafe(ch: char) -> bool {
+        let code = ch as u32;
+        ch.is_control() || in_ranges(code, DEFAULT_IGNORABLE) || code == 0x2028 || code == 0x2029
+    }
+
     /// The renderer this module used before it was verified, kept as a
     /// byte-for-byte oracle.
     fn reference_render_utf8(value: &str) -> String {
@@ -1483,7 +1917,7 @@ mod tests {
                 '\t' => rendered.push_str("\\t"),
                 '\n' => rendered.push_str("\\n"),
                 '\r' => rendered.push_str("\\r"),
-                '\u{1}'..='\u{1f}' | '\u{7f}' => {
+                _ if reference_display_unsafe(ch) => {
                     write!(rendered, "\\u{{{:04X}}}", ch as u32).unwrap();
                 }
                 _ => rendered.push(ch),
@@ -1495,7 +1929,7 @@ mod tests {
 
     /// The serializer this module used before it was verified.
     fn reference_serialize(value: &str) -> Option<String> {
-        if value.is_empty() || value.chars().any(|ch| ch <= '\u{1f}' || ch == '\u{7f}') {
+        if value.is_empty() || value.chars().any(reference_forbidden) {
             return None;
         }
         let requires_quotes = value == "..."
@@ -1555,6 +1989,16 @@ mod tests {
             "cr\rlf\n",
             "c1\u{9b}",
             "emoji 😀",
+            "family 👨\u{200d}👩\u{200d}👧",
+            "rlo\u{202e}gpj.exe",
+            "lri\u{2066}x\u{2069}",
+            "alm\u{61c}",
+            "zwsp\u{200b}",
+            "bom\u{feff}",
+            "line\u{2028}sep",
+            "tag\u{e0041}",
+            "vs17\u{e0100}",
+            "nbsp\u{a0}",
         ]
         .iter()
         .map(|name| (*name).to_string())
@@ -1574,7 +2018,7 @@ mod tests {
             if let Some(ch) = char::from_u32(code) {
                 assert_eq!(
                     is_forbidden_control_char(ch),
-                    code <= 0x1F || code == 0x7F,
+                    reference_forbidden(ch),
                     "U+{code:04X}"
                 );
             }
@@ -1585,6 +2029,20 @@ mod tests {
         assert!(contains_forbidden_control("\u{7f}b"));
         assert!(contains_forbidden_control("x\ty"));
         assert!(!contains_forbidden_control("\u{80}\u{9f}"));
+        // Bidirectional controls make text display differently from its
+        // content, so they are rejected in names like C0 controls; other
+        // invisible scalars are representable.
+        assert!(contains_forbidden_control("safe\u{202e}txt.exe"));
+        assert!(contains_forbidden_control("\u{2066}x\u{2069}"));
+        assert!(contains_forbidden_control("\u{61c}"));
+        assert!(!contains_forbidden_control(
+            "zw\u{200b}j\u{200d}\u{feff}\u{e0041}"
+        ));
+        assert_eq!(serialize_component("a\u{202e}b"), None);
+        assert_eq!(
+            serialize_component("a\u{200b}b"),
+            Some("a\u{200b}b".to_string())
+        );
     }
 
     #[test]
@@ -1644,10 +2102,65 @@ mod tests {
         assert_eq!(render_utf8_component("\u{1}"), "\"\\u{0001}\"");
         assert_eq!(render_utf8_component("\u{7f}"), "\"\\u{007F}\"");
         assert_eq!(render_utf8_component("\u{1b}"), "\"\\u{001B}\"");
+        // C1 controls, such as the 8-bit control-sequence introducer U+009B,
+        // are escaped like C0 controls; the scalars around them are not.
+        assert_eq!(render_utf8_component("\u{80}"), "\"\\u{0080}\"");
+        assert_eq!(render_utf8_component("\u{9b}"), "\"\\u{009B}\"");
+        assert_eq!(render_utf8_component("\u{9f}"), "\"\\u{009F}\"");
+        assert_eq!(render_utf8_component("\u{a0}é"), "\"\u{a0}é\"");
+        // Invisible scalars are escaped too: default-ignorable code points,
+        // including bidirectional controls, zero-width characters, the
+        // byte-order mark, variation selectors, and tag characters (five
+        // digits above U+FFFF), and the line and paragraph separators.
+        for (name, rendered) in [
+            ("\u{ad}", "\"\\u{00AD}\""),
+            ("a\u{202e}b", "\"a\\u{202E}b\""),
+            ("\u{200b}\u{200d}", "\"\\u{200B}\\u{200D}\""),
+            ("\u{2028}\u{2029}", "\"\\u{2028}\\u{2029}\""),
+            ("\u{feff}", "\"\\u{FEFF}\""),
+            ("\u{fe0f}", "\"\\u{FE0F}\""),
+            ("t\u{e0041}", "\"t\\u{E0041}\""),
+            ("\u{e0100}", "\"\\u{E0100}\""),
+            ("\u{e0fff}", "\"\\u{E0FFF}\""),
+        ] {
+            assert_eq!(render_utf8_component(name), rendered, "{name:?}");
+        }
+        assert!(render_utf8_component("a\u{9b}31mb")
+            .chars()
+            .all(|ch| !ch.is_control()));
         assert_eq!(
             render_utf8_component("\"\\\0\t\n\r"),
             "\"\\\"\\\\\\0\\t\\n\\r\""
         );
+    }
+
+    #[test]
+    fn display_safe_text_renders_only_text_that_needs_it() {
+        for code in 0u32..=0x10FFFF {
+            if let Some(ch) = char::from_u32(code) {
+                assert_eq!(is_control_char(ch), ch.is_control(), "U+{code:04X}");
+                assert_eq!(
+                    is_display_unsafe_char(ch),
+                    reference_display_unsafe(ch),
+                    "U+{code:04X}"
+                );
+                assert_eq!(
+                    is_invisible_char(ch),
+                    reference_display_unsafe(ch) && !ch.is_control(),
+                    "U+{code:04X}"
+                );
+            }
+        }
+        assert!(!contains_display_unsafe("plain é 😀 \u{a0}"));
+        assert!(contains_display_unsafe("a\u{9b}b"));
+        assert!(contains_display_unsafe("a\u{7f}"));
+        assert!(contains_display_unsafe("a\u{200b}b"));
+        assert!(contains_display_unsafe("\u{e0041}"));
+        assert_eq!(display_safe_text("src/main.rs"), "src/main.rs");
+        assert_eq!(display_safe_text("a \"b\" \\c"), "a \"b\" \\c");
+        assert_eq!(display_safe_text("a\u{9b}b"), "\"a\\u{009B}b\"");
+        assert_eq!(display_safe_text("x\ty"), "\"x\\ty\"");
+        assert_eq!(display_safe_text("a\u{200b}b"), "\"a\\u{200B}b\"");
     }
 
     #[test]
