@@ -5,10 +5,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 const DECISION_COMMENT: &str =
     "https://github.com/plx/agentic-navigation-guide/issues/71#issuecomment-5090158814";
+const RENEWAL_AUDIT: &str = "audits/2026-12-10-issue-71-exception-renewal.md";
 const EXPECTED_RECORD: &[(&str, &str)] = &[
     ("schema_version", "1"),
-    ("decision_date", "2026-07-27"),
-    ("exception_expires_on", "2026-10-31"),
+    ("decision_date", "2026-12-10"),
+    ("exception_expires_on", "2027-06-10"),
     ("mode", "single-maintainer-exception"),
     ("repository_owner", "plx"),
     ("crates_io_owner", "plx"),
@@ -164,11 +165,11 @@ fn issue_71_exception_expiry_is_a_fail_closed_utc_gate() {
     let expires_on = &record["exception_expires_on"];
 
     assert!(
-        exception_is_active("2026-10-31", expires_on),
+        exception_is_active("2027-06-10", expires_on),
         "the approved exception includes its final recorded day"
     );
     assert!(
-        !exception_is_active("2026-11-01", expires_on),
+        !exception_is_active("2027-06-11", expires_on),
         "the exception must fail closed on the first day after expiry"
     );
 
@@ -197,7 +198,8 @@ fn issue_71_policy_states_authority_recovery_and_support_without_false_attestati
         "There is no backup maintainer or second administrator.",
         "GitHub 2FA status is not verified by this repository.",
         "No independent recovery drill has been performed.",
-        "Publication after 2026-10-31 is blocked",
+        "Publication after 2027-06-10 is blocked",
+        "On 2026-12-10 the maintainer made a new explicit decision renewing it",
         "Repository CI fails closed after the expiry",
         "best-effort maintenance",
         "no response-time, availability, or organizational-redundancy guarantee",
@@ -273,6 +275,7 @@ fn issue_71_public_docs_and_acceptance_audit_remain_aligned() {
         "docs/maintainer-continuity.md",
         "release/maintainer-continuity.toml",
         audit_path,
+        RENEWAL_AUDIT,
         "tests/issue_71_maintainer_continuity.rs",
     ] {
         assert!(

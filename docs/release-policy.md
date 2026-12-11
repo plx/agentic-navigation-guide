@@ -32,7 +32,7 @@ The project currently operates under the
 [issue #71 single-maintainer exception](https://github.com/plx/agentic-navigation-guide/blob/main/docs/maintainer-continuity.md).
 `plx` is the sole GitHub repository owner, crates.io owner, and release
 authority; there is no tested independent recovery path or human approval
-redundancy. The exception expires on 2026-10-31.
+redundancy. The exception, renewed on 2026-12-10, expires on 2027-06-10.
 
 This limitation does not weaken the release identity, package, audit,
 provenance, Trusted Publishing, or protected-environment gates. Issue #65
