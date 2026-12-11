@@ -5622,7 +5622,11 @@ fn write_root_derived_guide(directory: &Path, body: &str) {
 
 #[cfg(unix)]
 fn upper_hex_escaped(bytes: &[u8]) -> String {
-    bytes.iter().map(|byte| format!("\\x{byte:02X}")).collect()
+    use std::fmt::Write as _;
+    bytes.iter().fold(String::new(), |mut escaped, byte| {
+        let _ = write!(escaped, "\\x{byte:02X}");
+        escaped
+    })
 }
 
 /// Run each case in every diagnostic mode and require the complete stdout and

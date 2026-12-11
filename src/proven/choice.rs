@@ -1380,7 +1380,7 @@ fn is_valid_choice_expansion(p: &[char], at_root: bool) -> bool {
         return false;
     }
     let report = component_report(p);
-    !report.invalid && !(at_root && report.drive)
+    !(report.invalid || (at_root && report.drive))
 }
 
 #[cfg(verus_keep_ghost)]
