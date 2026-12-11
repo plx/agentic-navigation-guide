@@ -264,9 +264,9 @@ USE OR OTHER DEALINGS IN THE SOFTWARE.
 Used by:
 - [proc-macro2 1.0.107](https://github.com/dtolnay/proc-macro2)
 - [quote 1.0.47](https://github.com/dtolnay/quote)
-- [serde 1.0.229](https://github.com/serde-rs/serde)
-- [serde_core 1.0.229](https://github.com/serde-rs/serde)
-- [serde_derive 1.0.229](https://github.com/serde-rs/serde)
+- [serde 1.0.230](https://github.com/serde-rs/serde)
+- [serde_core 1.0.230](https://github.com/serde-rs/serde)
+- [serde_derive 1.0.230](https://github.com/serde-rs/serde)
 - [syn 3.0.3](https://github.com/dtolnay/syn)
 - [thiserror-impl 2.0.19](https://github.com/dtolnay/thiserror)
 - [thiserror 2.0.19](https://github.com/dtolnay/thiserror)
