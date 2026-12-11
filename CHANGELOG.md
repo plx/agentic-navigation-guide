@@ -49,8 +49,9 @@ complete and the final candidate is revalidated.
 - The project records a
   [time-bounded single-maintainer exception](https://github.com/plx/agentic-navigation-guide/blob/main/docs/maintainer-continuity.md):
   `plx` remains the sole GitHub/crates.io owner, no independent recovery drill
-  has passed, maintenance is best-effort, and the exception expires on
-  2026-10-31. This is explicit residual risk, not organizational redundancy.
+  has passed, maintenance is best-effort, and the exception, renewed on
+  2026-12-10 after its original 2026-10-31 expiry, expires on 2027-06-10.
+  This is explicit residual risk, not organizational redundancy.
 - The personal repository now requires pull requests, current release-quality
   CI, resolved review threads, and immutable `main` history without a bypass
   actor. Release-tag creation is limited to the sole owner, matching `v*` tags

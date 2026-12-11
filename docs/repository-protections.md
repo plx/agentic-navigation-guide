@@ -6,8 +6,8 @@ This document records the GitHub-hosted controls established by issue #65.
 The repository belongs to the personal account `plx`; no GitHub organization,
 team, backup administrator, or independent reviewer is represented as
 existing. The separately approved
-[single-maintainer exception](maintainer-continuity.md) expires on
-2026-10-31.
+[single-maintainer exception](maintainer-continuity.md), renewed on
+2026-12-10, expires on 2027-06-10.
 
 The personal-repository constraint changes the human gate, not the technical
 gates. `main` still requires a pull request, current required checks, resolved
